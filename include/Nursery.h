@@ -40,8 +40,7 @@ public:
                        double heightM, const std::string& bloomPeriod,
                        double crownDiameter, const std::string& growthForm);
     void addLocation(const std::string& name, const std::string& type,
-                     int capacity, const std::string& lightLevel,
-                     double quality = 1.0);
+                     int capacity, const std::string& lightLevel);
     bool removeLocation(int locationId);
     void addSupplier(const std::string& name, const std::string& phone,
                      const std::string& email, const std::string& specialization,
@@ -70,6 +69,19 @@ public:
     Plant* findPlant(int id) const;
     std::vector<Plant*> filterPlants(const std::string& type, int varietyId,
                                      int locationId, const std::string& status) const;
+    enum class PlantSort {
+        ById,
+        ByPriceAsc,
+        ByPriceDesc,
+        ByAgeAsc,
+        ByAgeDesc,
+        ByVariety,
+        ByStatus,
+        ByHealth,
+        ByLocation,
+        ByBatch
+    };
+    std::vector<Plant*> sortedPlants(PlantSort sort) const;
     struct VarietyStock {
         int varietyId;
         int total, ready, adapting, reserved, sold;
@@ -85,7 +97,7 @@ public:
                        double heightM = 0.0, const std::string& bloomPeriod = "",
                        double crownDiameter = 0.0, const std::string& growthForm = "");
     void addLocationRaw(int id, const std::string& name, const std::string& type,
-                        int capacity, int occupied, const std::string& lightLevel, double quality);
+                        int capacity, int occupied, const std::string& lightLevel);
     void addSupplierRaw(int id, const std::string& name, const std::string& phone,
                         const std::string& email, const std::string& specialization,
                         const std::string& country,

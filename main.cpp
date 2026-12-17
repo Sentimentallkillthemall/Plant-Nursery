@@ -112,9 +112,7 @@ int main() {
             else if (lightChoice == 2) light = "средняя";
             else if (lightChoice == 3) light = "высокая";
             else throw InvalidDataException("Неверная освещённость");
-            double locQualityPct;
-            std::cout << "Качество места (%): "; std::cin >> locQualityPct;
-            nursery.addLocation(name, type, cap, light, locQualityPct / 100.0);
+            nursery.addLocation(name, type, cap, light);
             break;
         }
         case 3: {

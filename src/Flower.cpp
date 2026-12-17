@@ -53,3 +53,7 @@ double Flower::requiredSpace() const {
 bool Flower::needsAttention(const std::string& currentDate) const {
     return Plant::needsAttention(currentDate) || !isBlooming(currentDate);
 }
+
+double Flower::effectivePrice(const std::string& currentDate) const {
+    return isBlooming(currentDate) ? price * 1.6 : price;
+}

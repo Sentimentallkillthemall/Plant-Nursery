@@ -38,8 +38,13 @@ bool Plant::needsAttention(const std::string& currentDate) const {
     return health == "КАРАНТИН";
 }
 
+double Plant::effectivePrice(const std::string& currentDate) const {
+    (void)currentDate;
+    return price;
+}
+
 bool Plant::quarantine() {
-    if (status == "ПРОДАНО" || health == "СПИСАН") return false;
+    if (status == "ПРОДАНО" || status == "СПИСАНО") return false;
     health = "КАРАНТИН";
     return true;
 }

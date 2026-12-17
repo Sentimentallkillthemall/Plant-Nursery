@@ -14,6 +14,7 @@ public:
     bool isSellable(const std::string& currentDate) const override;
     double requiredSpace() const override;
     bool needsAttention(const std::string& currentDate) const override;
+    double effectivePrice(const std::string& currentDate) const override;
 
     Flower(int id, int vId, int bId, int lId, double pr, int aM,
         const std::string& hp, const std::string& stat,

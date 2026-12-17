@@ -290,7 +290,7 @@ void InvoicePdf::createInvoice(const Nursery& nursery, int batchId, const std::s
     {
         std::map<int, int> byLoc;
         for (auto* p : nursery.getPlants()) {
-            if (p->getBatchId() == batch->getId() && p->getHealth() != "СПИСАН" && p->getLocationId() != -1)
+            if (p->getBatchId() == batch->getId() && p->getStatus() != "СПИСАНО" && p->getLocationId() != -1)
                 byLoc[p->getLocationId()]++;
         }
         for (const auto& kv : byLoc) {

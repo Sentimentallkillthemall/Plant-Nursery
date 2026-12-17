@@ -97,13 +97,13 @@ void FileManager::loadState(Nursery& nursery, const std::string& filename) {
     for (int i = 0; i < nLoc; ++i) {
         std::getline(in, line);
         auto p = tokenize(line);
-        if (p.size() < 7) throw InvalidDataException("Некорректная строка места");
+        if (p.size() < 6) throw InvalidDataException("Некорректная строка места");
         int cap = std::stoi(p[3]);
         int occ = std::stoi(p[4]);
         if (cap < 0) throw InvalidDataException("Отрицательная вместимость в файле");
         if (occ < 0) throw InvalidDataException("Отрицательное occupied в файле");
         if (occ > cap) throw InvalidDataException("occupied превышает вместимость в файле");
-        tmp.addLocationRaw(std::stoi(p[0]), p[1], p[2], cap, occ, p[5], std::stod(p[6]));
+        tmp.addLocationRaw(std::stoi(p[0]), p[1], p[2], cap, occ, p[5]);
     }
 
     int nSup = readSection("SUPPLIERS");
@@ -143,6 +143,10 @@ void FileManager::loadState(Nursery& nursery, const std::string& filename) {
         int age = std::stoi(p[5]);
         std::string health = p[6];
         std::string status = p[7];
+        if (health == "СПИСАН") {
+            health = "ЗДОРОВО";
+            status = "СПИСАНО";
+        }
         std::string type = tmp.getVarietyType(varId);
         Plant* plant = nullptr;
         if (type == "дерево" && p.size() >= 10) {
@@ -207,7 +211,7 @@ void FileManager::createReport(const Nursery& nursery, const std::string& filena
         int total = 0, ready = 0, adapting = 0;
         for (auto* p : nursery.getPlants()) {
             if (p->getVarietyId() != v.getId()) continue;
-            if (p->getStatus() == "ПРОДАНО" || p->getHealth() == "СПИСАН") continue;
+            if (p->getStatus() == "ПРОДАНО" || p->getStatus() == "СПИСАНО") continue;
             ++total;
             if (p->getStatus() == "ГОТОВ К ПРОДАЖЕ") ++ready;
             if (p->getStatus() == "АДАПТАЦИЯ") ++adapting;

@@ -76,6 +76,7 @@ imgui.ini
 state.txt
 report.txt
 log.log
+users.txt
 invoices/
 
 # Backups and temp files

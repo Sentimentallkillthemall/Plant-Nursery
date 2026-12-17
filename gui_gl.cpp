@@ -19,10 +19,13 @@
 #include <GL/glu.h>
 #include <windows.h>
 #include <sstream>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -162,7 +165,6 @@ static int arrivalQty = 1;
 static float arrivalCost = 0.0f;
 static float supplierQualityPct = 90.0f;
 static float supplierPriceFactor = 1.0f;
-static float locationQualityPct = 100.0f;
 static int arrivalVarietyId = -1;
 static int selectedVarietyId = -1;
 static int orderQty = 1;
@@ -170,12 +172,191 @@ static bool showPlantDetail = false;
 static bool showVarietyDetail = false;
 static bool isLoggedIn = false;
 static bool isAdmin = false;
+static int currentTab = 0;
 static char loginBuf[256] = "";
 static char passwordBuf[256] = "";
 static std::vector<int> cartPlantIds;
 static std::vector<int> buyerCart;
-static int currentTab = 0;
+
+struct UserAccount {
+    std::string login;
+    std::string passwordHash;
+    std::string name;
+    std::string phone;
+    std::string email;
+    bool isAdmin = false;
+};
+
+static std::vector<UserAccount> users;
+static std::string currentUserLogin;
+static std::string currentUserName;
+static std::string currentUserPhone;
+static std::string currentUserEmail;
+static bool authRegisterMode = false;
+static bool authShowPassword = false;
+static bool authShowPassword2 = false;
+static char regNameBuf[256] = "";
+static char regPhoneBuf[256] = "";
+static char regEmailBuf[256] = "";
+static char regPasswordBuf[256] = "";
+static char regPassword2Buf[256] = "";
+static char authError[512] = "";
+static char authInfo[512] = "";
+static int authFailedAttempts = 0;
+
+static std::string TrimStr(const std::string& s) {
+    size_t b = 0;
+    while (b < s.size() && std::isspace((unsigned char)s[b])) ++b;
+    size_t e = s.size();
+    while (e > b && std::isspace((unsigned char)s[e - 1])) --e;
+    return s.substr(b, e - b);
+}
+
+static std::string ToLowerStr(std::string s) {
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+static uint64_t HashPassword(const std::string& login, const std::string& password) {
+    uint64_t h = 1469598103934665603ULL;
+    auto mix = [&h](unsigned char c) {
+        h ^= (uint64_t)c;
+        h *= 1099511628211ULL;
+    };
+    for (char c : login) mix((unsigned char)c);
+    mix(0);
+    for (char c : password) mix((unsigned char)c);
+    return h;
+}
+
+static std::string HashToString(uint64_t h) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h);
+    return buf;
+}
+
+static bool IsValidLogin(const std::string& login) {
+    if (login.size() < 3 || login.size() > 32) return false;
+    for (char c : login) {
+        unsigned char u = (unsigned char)c;
+        if (!(std::isalnum(u) || c == '_' || c == '.' || c == '-')) return false;
+    }
+    return true;
+}
+
+static bool IsValidEmail(const std::string& email) {
+    size_t at = email.find('@');
+    if (at == std::string::npos || at == 0 || at + 1 >= email.size()) return false;
+    if (email.find('@', at + 1) != std::string::npos) return false;
+    size_t dot = email.find('.', at + 1);
+    if (dot == std::string::npos || dot == at + 1 || dot + 1 >= email.size()) return false;
+    for (char c : email) if (std::isspace((unsigned char)c)) return false;
+    return true;
+}
+
+static const UserAccount* FindUser(const std::string& login) {
+    std::string key = ToLowerStr(TrimStr(login));
+    for (const auto& u : users) {
+        if (ToLowerStr(u.login) == key) return &u;
+    }
+    return nullptr;
+}
+
+static bool SaveUsers() {
+    std::ofstream out("users.txt");
+    if (!out) return false;
+    for (const auto& u : users) {
+        out << '"' << u.login << "\" \"" << u.passwordHash << "\" \"" << u.name << "\" \""
+            << u.phone << "\" \"" << u.email << "\" " << (u.isAdmin ? 1 : 0) << "\n";
+    }
+    return true;
+}
+
+static std::vector<std::string> SplitQuoted(const std::string& s) {
+    std::vector<std::string> tokens;
+    std::string cur;
+    bool inQuotes = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == '"') {
+            if (inQuotes && i + 1 < s.size() && s[i + 1] == '"') {
+                cur += '"';
+                ++i;
+            } else {
+                inQuotes = !inQuotes;
+            }
+        } else if (c == ' ' && !inQuotes) {
+            if (!cur.empty()) {
+                tokens.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur += c;
+        }
+    }
+    if (!cur.empty()) tokens.push_back(cur);
+    return tokens;
+}
+
+static void LoadUsers() {
+    users.clear();
+    users.push_back({"admin", HashToString(HashPassword("admin", "1234")), "Администратор", "", "", true});
+    std::ifstream in("users.txt");
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        auto p = SplitQuoted(line);
+        if (p.size() < 6) continue;
+        UserAccount u;
+        u.login = p[0];
+        u.passwordHash = p[1];
+        u.name = p[2];
+        u.phone = p[3];
+        u.email = p[4];
+        u.isAdmin = (p[5] == "1");
+        if (ToLowerStr(u.login) == "admin") continue;
+        users.push_back(u);
+    }
+}
+
+static void StartSession(const UserAccount& u) {
+    isLoggedIn = true;
+    isAdmin = u.isAdmin;
+    currentUserLogin = u.login;
+    currentUserName = u.name;
+    currentUserPhone = u.phone;
+    currentUserEmail = u.email;
+    currentTab = 0;
+    authFailedAttempts = 0;
+    authError[0] = '\0';
+    authInfo[0] = '\0';
+    passwordBuf[0] = '\0';
+    regPasswordBuf[0] = '\0';
+    regPassword2Buf[0] = '\0';
+}
+
+static void EndSession() {
+    isLoggedIn = false;
+    isAdmin = false;
+    currentUserLogin.clear();
+    currentUserName.clear();
+    currentUserPhone.clear();
+    currentUserEmail.clear();
+    loginBuf[0] = '\0';
+    passwordBuf[0] = '\0';
+    regPasswordBuf[0] = '\0';
+    regPassword2Buf[0] = '\0';
+    authError[0] = '\0';
+    authInfo[0] = '\0';
+    authFailedAttempts = 0;
+    authRegisterMode = false;
+    buyerCart.clear();
+    cartPlantIds.clear();
+    currentTab = 0;
+}
 static ImFont* playfairFont = nullptr;
+static ImFont* playfairBold = nullptr;
 static ImFont* playfairLarge = nullptr;
 static ImFont* interRegular = nullptr;
 static ImFont* interSemiBold = nullptr;
@@ -201,30 +382,197 @@ static void DrawError() {
 }
 
 static void DrawLogin() {
-    ImGui::SetNextWindowSize(ImVec2(420, 300), ImGuiCond_Always);
-    ImGui::Begin("Вход", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
-    ImGui::Text("Логин");
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##login", "Введите логин", loginBuf, sizeof(loginBuf));
-    ImGui::Text("Пароль");
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##password", "Введите пароль", passwordBuf, sizeof(passwordBuf), ImGuiInputTextFlags_Password);
-    ImGui::Dummy(ImVec2(0, 8));
-    float btnW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-    if (ImGui::Button("Войти", ImVec2(btnW, 42))) {
-        if (std::string(loginBuf) == "admin" && std::string(passwordBuf) == "1234") {
-            isAdmin = true;
+    ImGui::SetNextWindowSize(ImVec2(460, 0), ImGuiCond_Always);
+    ImGui::Begin("Вход в питомник", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+    {
+        const char* title = "Питомник растений";
+        ImGui::PushFont(playfairLarge);
+        ImVec2 titleSize = ImGui::CalcTextSize(title);
+        float availW = ImGui::GetContentRegionAvail().x;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - titleSize.x) * 0.5f);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+        ImGui::Text("%s", title);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        float lineW = titleSize.x * 0.72f;
+        float lineX = ImGui::GetCursorPosX() + (availW - lineW) * 0.5f;
+        ImVec2 p1 = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(p1.x + lineX - ImGui::GetCursorPosX(), p1.y + 4.0f),
+                    ImVec2(p1.x + lineX - ImGui::GetCursorPosX() + lineW, p1.y + 4.0f),
+                    IM_COL32(179, 209, 175, 255), 3.0f);
+        ImGui::Dummy(ImVec2(0, 10));
+    }
+    ImGui::TextDisabled("Войдите или создайте аккаунт покупателя");
+    ImGui::Separator();
+
+    float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    auto authTabButton = [&](const char* label, bool active) {
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.42f, 0.19f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.15f, 0.31f, 0.13f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.97f, 0.95f, 1.0f));
         } else {
-            isAdmin = false;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.91f, 0.84f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.80f, 0.88f, 0.79f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.75f, 0.85f, 0.74f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.21f, 0.10f, 1.0f));
         }
-        isLoggedIn = true;
-        currentTab = 0;
+        ImGui::PushFont(playfairBold);
+        bool clicked = ImGui::Button(label, ImVec2(tabW, 46));
+        ImGui::PopFont();
+        ImGui::PopStyleColor(4);
+        return clicked;
+    };
+    if (authTabButton("Вход", !authRegisterMode)) {
+        authRegisterMode = false;
+        authError[0] = '\0';
+        authInfo[0] = '\0';
     }
     ImGui::SameLine();
-    if (ImGui::Button("Регистрация", ImVec2(btnW, 42))) {
-        isAdmin = false;
-        isLoggedIn = true;
-        currentTab = 0;
+    if (authTabButton("Регистрация", authRegisterMode)) {
+        authRegisterMode = true;
+        authError[0] = '\0';
+        authInfo[0] = '\0';
+    }
+    ImGui::Dummy(ImVec2(0, 6));
+
+    const ImVec4 errColor(0.620f, 0.165f, 0.169f, 1.0f);
+    const ImVec4 okColor(0.118f, 0.337f, 0.133f, 1.0f);
+    const ImVec4 hintColor(0.55f, 0.58f, 0.52f, 1.0f);
+    bool submit = false;
+
+    if (!authRegisterMode) {
+        ImGui::Text("Логин");
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputTextWithHint("##login", "Введите логин", loginBuf, sizeof(loginBuf), ImGuiInputTextFlags_EnterReturnsTrue)) submit = true;
+        ImGui::Text("Пароль");
+        ImGui::SetNextItemWidth(-1);
+        ImGuiInputTextFlags pwFlags = authShowPassword ? 0 : ImGuiInputTextFlags_Password;
+        if (ImGui::InputTextWithHint("##password", "Введите пароль", passwordBuf, sizeof(passwordBuf), pwFlags | ImGuiInputTextFlags_EnterReturnsTrue)) submit = true;
+        ImGui::Checkbox("Показать пароль", &authShowPassword);
+        if (authFailedAttempts >= 3) {
+            ImGui::TextColored(errColor, "Слишком много неудачных попыток. Проверьте логин и пароль.");
+        }
+        if (authError[0] != '\0') ImGui::TextColored(errColor, "%s", authError);
+        if (authInfo[0] != '\0') ImGui::TextColored(okColor, "%s", authInfo);
+        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.42f, 0.19f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.15f, 0.31f, 0.13f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.97f, 0.95f, 1.0f));
+        if (ImGui::Button("Войти", ImVec2(-1, 44))) submit = true;
+        ImGui::PopStyleColor(4);
+        ImGui::TextColored(hintColor, "Администратор: admin / 1234");
+        if (submit) {
+            std::string login = TrimStr(loginBuf);
+            std::string password = passwordBuf;
+            authError[0] = '\0';
+            authInfo[0] = '\0';
+            if (login.empty() || password.empty()) {
+                snprintf(authError, sizeof(authError), "Введите логин и пароль.");
+            } else {
+                const UserAccount* u = FindUser(login);
+                if (!u) {
+                    ++authFailedAttempts;
+                    snprintf(authError, sizeof(authError), "Пользователь не найден. Зарегистрируйтесь или проверьте логин.");
+                } else if (u->passwordHash != HashToString(HashPassword(u->login, password))) {
+                    ++authFailedAttempts;
+                    snprintf(authError, sizeof(authError), "Неверный пароль.");
+                } else {
+                    StartSession(*u);
+                }
+            }
+        }
+    } else {
+        ImGui::Text("Имя");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##regName", "Как к вам обращаться", regNameBuf, sizeof(regNameBuf));
+        ImGui::Text("Логин");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##regLogin", "Минимум 3 символа: буквы, цифры, _ . -", loginBuf, sizeof(loginBuf));
+        if (loginBuf[0] != '\0' && !IsValidLogin(TrimStr(loginBuf))) {
+            ImGui::TextColored(errColor, "Логин: 3-32 символа, только буквы, цифры, _ . -");
+        } else if (loginBuf[0] != '\0' && FindUser(TrimStr(loginBuf))) {
+            ImGui::TextColored(errColor, "Такой логин уже занят");
+        }
+        ImGui::Text("Телефон");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##regPhone", "+375-29-123-45-67", regPhoneBuf, sizeof(regPhoneBuf));
+        if (regPhoneBuf[0] != '\0' && !isValidPhone(regPhoneBuf)) {
+            ImGui::TextColored(errColor, "Неверный формат телефона. Пример: +375-29-123-45-67");
+        }
+        ImGui::Text("Email");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##regEmail", "you@example.com", regEmailBuf, sizeof(regEmailBuf));
+        if (regEmailBuf[0] != '\0' && !IsValidEmail(TrimStr(regEmailBuf))) {
+            ImGui::TextColored(errColor, "Неверный формат email");
+        }
+        ImGui::Text("Пароль");
+        ImGui::SetNextItemWidth(-1);
+        ImGuiInputTextFlags pwFlags = authShowPassword ? 0 : ImGuiInputTextFlags_Password;
+        ImGui::InputTextWithHint("##regPassword", "Минимум 4 символа", regPasswordBuf, sizeof(regPasswordBuf), pwFlags);
+        ImGui::Text("Повторите пароль");
+        ImGui::SetNextItemWidth(-1);
+        ImGuiInputTextFlags pw2Flags = authShowPassword2 ? 0 : ImGuiInputTextFlags_Password;
+        ImGui::InputTextWithHint("##regPassword2", "Повторите пароль", regPassword2Buf, sizeof(regPassword2Buf), pw2Flags);
+        if (regPassword2Buf[0] != '\0' && std::string(regPasswordBuf) != std::string(regPassword2Buf)) {
+            ImGui::TextColored(errColor, "Пароли не совпадают");
+        }
+        ImGui::Checkbox("Показать пароль", &authShowPassword);
+        ImGui::SameLine();
+        ImGui::Checkbox("Показать повтор", &authShowPassword2);
+        if (authError[0] != '\0') ImGui::TextColored(errColor, "%s", authError);
+        if (authInfo[0] != '\0') ImGui::TextColored(okColor, "%s", authInfo);
+        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.42f, 0.19f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.15f, 0.31f, 0.13f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.97f, 0.95f, 1.0f));
+        if (ImGui::Button("Создать аккаунт", ImVec2(-1, 44))) submit = true;
+        ImGui::PopStyleColor(4);
+        if (submit) {
+            std::string name = TrimStr(regNameBuf);
+            std::string login = TrimStr(loginBuf);
+            std::string phone = TrimStr(regPhoneBuf);
+            std::string email = TrimStr(regEmailBuf);
+            std::string password = regPasswordBuf;
+            std::string password2 = regPassword2Buf;
+            authError[0] = '\0';
+            authInfo[0] = '\0';
+            if (name.empty()) {
+                snprintf(authError, sizeof(authError), "Укажите имя.");
+            } else if (!IsValidLogin(login)) {
+                snprintf(authError, sizeof(authError), "Логин: 3-32 символа, только буквы, цифры, _ . -");
+            } else if (FindUser(login)) {
+                snprintf(authError, sizeof(authError), "Такой логин уже занят. Выберите другой.");
+            } else if (!isValidPhone(phone)) {
+                snprintf(authError, sizeof(authError), "Неверный формат телефона. Пример: +375-29-123-45-67");
+            } else if (!IsValidEmail(email)) {
+                snprintf(authError, sizeof(authError), "Неверный формат email.");
+            } else if (password.size() < 4) {
+                snprintf(authError, sizeof(authError), "Пароль должен быть не короче 4 символов.");
+            } else if (password != password2) {
+                snprintf(authError, sizeof(authError), "Пароли не совпадают.");
+            } else {
+                UserAccount u;
+                u.login = login;
+                u.passwordHash = HashToString(HashPassword(login, password));
+                u.name = name;
+                u.phone = phone;
+                u.email = email;
+                u.isAdmin = false;
+                users.push_back(u);
+                if (!SaveUsers()) {
+                    users.pop_back();
+                    snprintf(authError, sizeof(authError), "Не удалось сохранить аккаунт в users.txt");
+                } else {
+                    regNameBuf[0] = regPhoneBuf[0] = regEmailBuf[0] = '\0';
+                    StartSession(users.back());
+                }
+            }
+        }
     }
     ImGui::End();
 }
@@ -237,9 +585,9 @@ void SeedData() {
     nursery.addVariety("Орхидея двойная крупная", "цветок", "синий", 7, "высокая", "оранжерея", 180.0, 0.0, "весна", 0.0, "");
     nursery.addVariety("Потос мраморная королева", "кустарник", "бело-зелёный", 5, "средняя", "теплица", 35.0, 0.0, "", 1.0, "ампельный");
 
-    nursery.addLocation("Теплица №1", "теплица", 50, "средняя", 0.95);
-    nursery.addLocation("Оранжерея", "оранжерея", 100, "высокая", 1.0);
-    nursery.addLocation("Теплица №2", "теплица", 40, "низкая", 0.85);
+    nursery.addLocation("Теплица №1", "теплица", 50, "средняя");
+    nursery.addLocation("Оранжерея", "оранжерея", 100, "высокая");
+    nursery.addLocation("Теплица №2", "теплица", 40, "низкая");
 
     nursery.addSupplier("Viveros Mediterraneo", "+34-91-555-01-23", "info@viverosmed.es", "деревья", "Испания", 0.90, 1.1);
     nursery.addSupplier("Flora Italia", "+39-06-555-02-34", "sales@floraitalia.it", "цветы", "Италия", 0.80, 0.9);
@@ -266,7 +614,7 @@ static ImVec4 StatusColor(const std::string& s) {
         return ImVec4(0.620f, 0.165f, 0.169f, 1.0f);
     if (s == "ЗАРЕЗЕРВИРОВАН" || s == "СОБРАН")
         return ImVec4(0.05f, 0.28f, 0.64f, 1.0f);
-    if (s == "ПРОДАНО" || s == "СПИСАН" || s == "РАСПРОДАНА" || s == "ОТМЕНЁН")
+    if (s == "ПРОДАНО" || s == "СПИСАНО" || s == "РАСПРОДАНА" || s == "ОТМЕНЁН")
         return ImVec4(0.45f, 0.45f, 0.45f, 1.0f);
     return ImVec4(0.08f, 0.21f, 0.10f, 1.0f);
 }
@@ -300,6 +648,7 @@ struct UpcomingEvent {
     std::string title;
     std::string object;
     int daysLeft;
+    std::string delayReason;
 };
 
 static int DaysBetween(const std::string& from, const std::string& to) {
@@ -328,22 +677,53 @@ static std::vector<UpcomingEvent> CollectUpcomingEvents() {
             if (v.getId() == b.getVarietyId()) { var = &v; break; }
         }
         if (!var) continue;
-        double minQuality = 1.0;
+        bool lightMismatch = false;
+        bool typeMismatch = false;
+        bool hasPlaced = false;
         for (auto* p : nursery.getPlants()) {
             if (p->getBatchId() != b.getId() || p->getStatus() != "АДАПТАЦИЯ") continue;
             for (const auto& loc : nursery.getLocations()) {
                 if (loc.getId() == p->getLocationId()) {
-                    if (loc.getQuality() < minQuality) minQuality = loc.getQuality();
+                    hasPlaced = true;
+                    if (!loc.fitsLight(var->getLightRequirement())) lightMismatch = true;
+                    if (!var->fitsLocationType(loc.getType())) typeMismatch = true;
                     break;
                 }
             }
         }
-        int effectiveDays = static_cast<int>(var->getAdaptationDays() / minQuality + 0.5);
+        double factor = 1.0;
+        if (lightMismatch) factor *= 0.7;
+        if (typeMismatch) factor *= 0.8;
+        int effectiveDays = static_cast<int>(var->getAdaptationDays() / factor + 0.5);
         std::string ready = b.readyDate(effectiveDays);
         int left = DaysBetween(today, ready);
-        events.push_back({ready, "Партия готова",
-                          "Партия " + std::to_string(b.getId()) + " · " + var->getName(),
-                          left});
+        std::string object = "Партия " + std::to_string(b.getId()) + " · " + var->getName();
+        std::string title = "Партия готова";
+        std::string delayReason;
+        if (!hasPlaced) {
+            title = "Партия без места";
+            object += " · растения не размещены";
+        } else if (effectiveDays > var->getAdaptationDays()) {
+            title = "Партия задерживается";
+            char buf[512];
+            snprintf(buf, sizeof(buf),
+                     "Партия %d (%s) задерживается в адаптации.\n"
+                     "Норма сорта: %d дн., с учётом места: %d дн. (задержка +%d дн.).",
+                     b.getId(), var->getName().c_str(), var->getAdaptationDays(), effectiveDays,
+                     effectiveDays - var->getAdaptationDays());
+            delayReason = buf;
+            if (lightMismatch) {
+                delayReason += "\nОсвещённость места ниже требуемой сортом (нужна: ";
+                delayReason += var->getLightRequirement();
+                delayReason += ").";
+            }
+            if (typeMismatch) {
+                delayReason += "\nТип места не совпадает с рекомендуемым сортом (нужен: ";
+                delayReason += var->getPreferredLocation();
+                delayReason += ").";
+            }
+        }
+        events.push_back({ready, title, object, left, delayReason});
     }
 
     for (const auto& o : nursery.getOrders()) {
@@ -386,7 +766,7 @@ static std::vector<UpcomingEvent> CollectUpcomingEvents() {
         if (b.getStatus() == "РАСПРОДАНА") continue;
         int remaining = 0;
         for (auto* p : nursery.getPlants()) {
-            if (p->getBatchId() == b.getId() && p->getStatus() != "ПРОДАНО" && p->getHealth() != "СПИСАН") ++remaining;
+            if (p->getBatchId() == b.getId() && p->getStatus() != "ПРОДАНО" && p->getStatus() != "СПИСАНО") ++remaining;
         }
         if (remaining <= 0 || remaining > 2) continue;
         events.push_back({today, "Партия почти распродана",
@@ -441,7 +821,12 @@ static void DrawDashboard() {
         float frac = l.getCapacity() > 0 ? (float)l.getOccupied() / l.getCapacity() : 0.0f;
         char label[128];
         snprintf(label, sizeof(label), "%s (%d/%d)", l.getName().c_str(), l.getOccupied(), l.getCapacity());
-        ImGui::ProgressBar(frac, ImVec2(300, 0), label);
+        ImVec2 barMin = ImGui::GetCursorScreenPos();
+        ImGui::ProgressBar(frac, ImVec2(300, 0), "");
+        ImVec2 barMax = ImGui::GetItemRectMax();
+        ImVec2 textSize = ImGui::CalcTextSize(label);
+        ImVec2 textPos(barMin.x + (300.0f - textSize.x) * 0.5f, barMin.y + (barMax.y - barMin.y - textSize.y) * 0.5f);
+        ImGui::GetWindowDrawList()->AddText(textPos, IM_COL32(20, 40, 25, 255), label);
     }
     ImGui::EndChild();
 
@@ -485,7 +870,13 @@ static void DrawDashboard() {
             if (overdue) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.620f, 0.165f, 0.169f, 1.0f));
             ImGui::TableNextColumn(); ImGui::Text("%s", ev.date.c_str());
             ImGui::TableNextColumn(); ImGui::Text("%s", ev.title.c_str());
+            if (ev.title == "Партия задерживается" && !ev.delayReason.empty() && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", ev.delayReason.c_str());
+            }
             ImGui::TableNextColumn(); ImGui::Text("%s", ev.object.c_str());
+            if (ev.title == "Партия задерживается" && !ev.delayReason.empty() && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", ev.delayReason.c_str());
+            }
             ImGui::TableNextColumn();
             if (ev.daysLeft < 0) ImGui::Text("%d дн.", ev.daysLeft);
             else if (ev.daysLeft == 0) ImGui::Text("сегодня");
@@ -496,6 +887,10 @@ static void DrawDashboard() {
     }
     ImGui::EndChild();
 }
+
+static int lastBuyerOrderId = -1;
+static char lastBuyerOrderInfo[512] = "";
+static bool showBuyerOrderSuccess = false;
 
 static void DrawBuyerCatalog() {
     DrawError();
@@ -590,51 +985,141 @@ static void DrawBuyerCatalog() {
     double cartSum = 0.0;
     for (int pid : buyerCart) {
         Plant* p = nursery.findPlant(pid);
-        if (p) cartSum += p->getPrice();
+        if (p) cartSum += p->effectivePrice(nursery.getCurrentDate());
     }
     ImGui::Text("Корзина: %d растений, сумма: %.2f BYN", (int)buyerCart.size(), cartSum);
     ImGui::SameLine();
     if (ImGui::Button("Оформить заказ")) ImGui::OpenPopup("Оформление заказа");
+    {
+        const Order* myOrder = nullptr;
+        for (const auto& o : nursery.getOrders()) {
+            if (!currentUserName.empty() && o.getClientName() == currentUserName) myOrder = &o;
+        }
+        if (myOrder) {
+            ImGui::Dummy(ImVec2(0, 6));
+            ImVec2 panelMin = ImGui::GetCursorScreenPos();
+            float panelW = ImGui::GetContentRegionAvail().x;
+            ImGui::BeginChild("BuyerOrderStatus", ImVec2(panelW, 64), true);
+            ImGui::PushFont(interSemiBold);
+            ImGui::Text("Ваш заказ №%d", myOrder->getId());
+            ImGui::PopFont();
+            ImGui::SameLine();
+            ImGui::Text("·");
+            ImGui::SameLine();
+            ColoredText(myOrder->getStatus());
+            ImGui::SameLine();
+            ImGui::Text("· срок до %s · сумма %.2f BYN", myOrder->getDueDate().c_str(), myOrder->getTotal());
+            if (myOrder->isOverdue(nursery.getCurrentDate())) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.620f, 0.165f, 0.169f, 1.0f), "(просрочен)");
+            }
+            ImGui::TextDisabled("Статус обновляет администратор питомника");
+            ImGui::EndChild();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImVec2 panelMax = ImGui::GetItemRectMax();
+            dl->AddRect(panelMin, panelMax, IM_COL32(179, 209, 175, 255), 8.0f, 0, 2.0f);
+        }
+    }
     if (ImGui::BeginPopupModal("Оформление заказа", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Ваша корзина:");
-        if (ImGui::BeginTable("BuyerCartTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-            ImGui::TableSetupColumn("ID");
+        ImGui::PushFont(playfairFont);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+        ImGui::Text("Ваша корзина");
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        ImGui::Separator();
+        if (buyerCart.empty()) {
+            ImGui::TextDisabled("Корзина пуста");
+        } else if (ImGui::BeginTable("BuyerCartTable", 4, ImGuiTableFlags_NoBordersInBody)) {
+            ImGui::TableSetupColumn("Фото", ImGuiTableColumnFlags_WidthFixed, 64.0f);
             ImGui::TableSetupColumn("Сорт");
-            ImGui::TableSetupColumn("Цена");
-            ImGui::TableSetupColumn("Действие");
-            ImGui::TableHeadersRow();
+            ImGui::TableSetupColumn("Цена", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+            ImGui::TableSetupColumn("Действие", ImGuiTableColumnFlags_WidthFixed, 90.0f);
             for (size_t i = 0; i < buyerCart.size(); ) {
                 Plant* p = nursery.findPlant(buyerCart[i]);
                 if (!p) { buyerCart.erase(buyerCart.begin() + i); continue; }
+                const Variety* var = nullptr;
+                for (const auto& v : nursery.getVarieties()) if (v.getId() == p->getVarietyId()) { var = &v; break; }
                 ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::Text("%d", p->getId());
-                ImGui::TableNextColumn(); ImGui::Text("%s", VarietyName(p->getVarietyId()).c_str());
-                ImGui::TableNextColumn(); ImGui::Text("%.2f BYN", p->getPrice());
                 ImGui::TableNextColumn();
+                GLuint tex = GetVarietyTexture(p->getVarietyId());
+                if (tex) {
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+                    ImGui::Image((ImTextureID)tex, ImVec2(56, 56));
+                    ImGui::PopStyleVar();
+                    ImVec2 imgMin = ImGui::GetItemRectMin();
+                    ImVec2 imgMax = ImGui::GetItemRectMax();
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    dl->AddRect(imgMin, imgMax, IM_COL32(179, 209, 175, 255), 6.0f, 0, 1.5f);
+                } else {
+                    ImGui::TextDisabled("[фото]");
+                }
+                ImGui::TableNextColumn();
+                ImGui::PushFont(interSemiBold);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.09f, 0.26f, 0.20f, 1.0f));
+                ImGui::Text("%s", VarietyName(p->getVarietyId()).c_str());
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+                if (var) {
+                    ImGui::PushFont(interRegular);
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.35f, 0.38f, 0.33f, 1.0f));
+                    ImGui::Text("%s", var->getPlantType().c_str());
+                    ImGui::PopStyleColor();
+                    ImGui::PopFont();
+                }
+                ImGui::TableNextColumn();
+                ImGui::PushFont(interBold);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+                ImGui::Text("%.2f BYN", p->effectivePrice(nursery.getCurrentDate()));
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+                ImGui::TableNextColumn();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.961f, 0.839f, 0.839f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.941f, 0.800f, 0.800f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.922f, 0.761f, 0.761f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.12f, 0.12f, 1.0f));
                 if (ImGui::Button(("Убрать##" + std::to_string(p->getId())).c_str())) {
                     buyerCart.erase(buyerCart.begin() + i);
+                    ImGui::PopStyleColor(4);
                     continue;
                 }
+                ImGui::PopStyleColor(4);
                 ++i;
             }
             ImGui::EndTable();
         }
         ImGui::Text("Итого: %.2f BYN", cartSum);
-        ImGui::InputText("Имя *", orderClient, sizeof(orderClient));
-        ImGui::InputText("Телефон *", orderPhone, sizeof(orderPhone));
+        if (orderClient[0] == '\0' && !currentUserName.empty()) {
+            strncpy_s(orderClient, currentUserName.c_str(), sizeof(orderClient) - 1);
+        }
+        if (orderPhone[0] == '\0' && !currentUserPhone.empty()) {
+            strncpy_s(orderPhone, currentUserPhone.c_str(), sizeof(orderPhone) - 1);
+        }
+        ImGui::InputText("Имя", orderClient, sizeof(orderClient));
+        ImGui::InputText("Телефон", orderPhone, sizeof(orderPhone));
         bool phoneOk = isValidPhone(orderPhone);
         if (orderPhone[0] != '\0' && !phoneOk) {
             ImGui::TextColored(ImVec4(0.620f, 0.165f, 0.169f, 1.0f), "Неверный формат телефона. Пример: +375-29-123-45-67");
         }
         bool canCreate = orderClient[0] != '\0' && phoneOk && !buyerCart.empty();
-        if (!canCreate) ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Имя, телефон и растения обязательны");
+        if (!canCreate) ImGui::TextColored(ImVec4(0.541f, 0.325f, 0.0f, 1.0f), "Имя, телефон и растения обязательны");
         if (ImGui::Button("Подтвердить заказ")) {
             if (!canCreate) { ShowError("Заполните имя, телефон и выберите растения"); }
             else {
                 try {
                     std::vector<OrderItem> items;
                     for (int pid : buyerCart) items.push_back({pid, -1, 1, 0.0});
-                    nursery.createOrder(orderClient, orderPhone, items);
+                    int newOrderId = nursery.createOrder(orderClient, orderPhone, items);
+                    const Order* created = nullptr;
+                    for (const auto& o : nursery.getOrders()) if (o.getId() == newOrderId) { created = &o; break; }
+                    lastBuyerOrderId = newOrderId;
+                    if (created) {
+                        snprintf(lastBuyerOrderInfo, sizeof(lastBuyerOrderInfo),
+                                 "Заказ №%d создан.\nРастений: %d · Сумма: %.2f BYN\nСрок выполнения: до %s",
+                                 created->getId(), (int)created->getItems().size(), created->getTotal(), created->getDueDate().c_str());
+                    } else {
+                        snprintf(lastBuyerOrderInfo, sizeof(lastBuyerOrderInfo), "Заказ №%d создан.", newOrderId);
+                    }
+                    showBuyerOrderSuccess = true;
                     orderClient[0] = orderPhone[0] = '\0';
                     buyerCart.clear();
                     ImGui::CloseCurrentPopup();
@@ -645,11 +1130,95 @@ static void DrawBuyerCatalog() {
         if (ImGui::Button("Отмена")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+    if (showBuyerOrderSuccess) {
+        ImGui::OpenPopup("Заказ оформлен");
+        ImGui::SetNextWindowSize(ImVec2(420, 0), ImGuiCond_Always);
+        if (ImGui::BeginPopupModal("Заказ оформлен", &showBuyerOrderSuccess, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::PushFont(playfairFont);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+            ImGui::Text("Спасибо за заказ!");
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            ImGui::Separator();
+            ImGui::TextWrapped("%s", lastBuyerOrderInfo);
+            ImGui::Dummy(ImVec2(0, 6));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.35f, 0.15f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.42f, 0.19f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.15f, 0.31f, 0.13f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.97f, 0.95f, 1.0f));
+            if (ImGui::Button("Отлично", ImVec2(-1, 42))) {
+                showBuyerOrderSuccess = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopStyleColor(4);
+            ImGui::EndPopup();
+        }
+    }
 }
+
+static int plantsSortIdx = 0;
 
 static void DrawPlantsTab() {
     DrawError();
+    if (isAdmin) {
+        const char* sortNames[] = {
+            "По названию сорта", "По ID сорта", "Цена: сначала дешевле", "Цена: сначала дороже",
+            "Всего: сначала больше", "Всего: сначала дешевле", "Готово: сначала больше", "Готово: сначала дешевле",
+            "Адаптация: сначала больше", "Зарезервировано: сначала больше", "Продано: сначала больше"
+        };
+        ImGui::Text("Сортировка сортов:");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::Combo("##plantsSort", &plantsSortIdx, sortNames, 11);
+        ImGui::Separator();
+    }
     auto stocks = nursery.stockByVariety();
+    auto varietyPrice = [](int varietyId) {
+        for (const auto& v : nursery.getVarieties()) if (v.getId() == varietyId) return v.getPrice();
+        return 0.0;
+    };
+    std::sort(stocks.begin(), stocks.end(), [&](const Nursery::VarietyStock& a, const Nursery::VarietyStock& b) {
+        switch (plantsSortIdx) {
+            case 1:
+                if (a.varietyId != b.varietyId) return a.varietyId < b.varietyId;
+                break;
+            case 2:
+                if (varietyPrice(a.varietyId) != varietyPrice(b.varietyId)) return varietyPrice(a.varietyId) < varietyPrice(b.varietyId);
+                break;
+            case 3:
+                if (varietyPrice(a.varietyId) != varietyPrice(b.varietyId)) return varietyPrice(a.varietyId) > varietyPrice(b.varietyId);
+                break;
+            case 4:
+                if (a.total != b.total) return a.total > b.total;
+                break;
+            case 5:
+                if (a.total != b.total) return a.total > b.total;
+                if (varietyPrice(a.varietyId) != varietyPrice(b.varietyId)) return varietyPrice(a.varietyId) < varietyPrice(b.varietyId);
+                break;
+            case 6:
+                if (a.ready != b.ready) return a.ready > b.ready;
+                break;
+            case 7:
+                if (a.ready != b.ready) return a.ready > b.ready;
+                if (varietyPrice(a.varietyId) != varietyPrice(b.varietyId)) return varietyPrice(a.varietyId) < varietyPrice(b.varietyId);
+                break;
+            case 8:
+                if (a.adapting != b.adapting) return a.adapting > b.adapting;
+                break;
+            case 9:
+                if (a.reserved != b.reserved) return a.reserved > b.reserved;
+                break;
+            case 10:
+                if (a.sold != b.sold) return a.sold > b.sold;
+                break;
+            default:
+                break;
+        }
+        std::string an = VarietyName(a.varietyId);
+        std::string bn = VarietyName(b.varietyId);
+        if (an != bn) return an < bn;
+        return a.varietyId < b.varietyId;
+    });
     if (ImGui::BeginTable("PlantsTable", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("ФОТО", ImGuiTableColumnFlags_WidthFixed, 96.0f);
@@ -1072,14 +1641,13 @@ static void DrawLocationsTab() {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.38f, 0.78f, 0.41f, 1.0f));
     if (ImGui::Button("Добавить место")) ImGui::OpenPopup("Добавление места");
     ImGui::PopStyleColor(3);
-    if (ImGui::BeginTable("LocationsTable", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+    if (ImGui::BeginTable("LocationsTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("ID");
         ImGui::TableSetupColumn("Название");
         ImGui::TableSetupColumn("Тип");
         ImGui::TableSetupColumn("Заполнено");
         ImGui::TableSetupColumn("Освещённость");
-        ImGui::TableSetupColumn("Качество");
         ImGui::TableSetupColumn("Действие");
         ImGui::TableHeadersRow();
         for (const auto& l : nursery.getLocations()) {
@@ -1091,9 +1659,13 @@ static void DrawLocationsTab() {
             float frac = l.getCapacity() > 0 ? (float)l.getOccupied() / l.getCapacity() : 0.0f;
             char label[64];
             snprintf(label, sizeof(label), "%d/%d", l.getOccupied(), l.getCapacity());
-            ImGui::ProgressBar(frac, ImVec2(150, 0), label);
+            ImVec2 barMin = ImGui::GetCursorScreenPos();
+            ImGui::ProgressBar(frac, ImVec2(150, 0), "");
+            ImVec2 barMax = ImGui::GetItemRectMax();
+            ImVec2 textSize = ImGui::CalcTextSize(label);
+            ImVec2 textPos(barMin.x + (150.0f - textSize.x) * 0.5f, barMin.y + (barMax.y - barMin.y - textSize.y) * 0.5f);
+            ImGui::GetWindowDrawList()->AddText(textPos, IM_COL32(20, 40, 25, 255), label);
             ImGui::TableNextColumn(); ImGui::Text("%s", l.getLightLevel().c_str());
-            ImGui::TableNextColumn(); ImGui::Text("%.0f%%", l.getQuality() * 100.0);
             ImGui::TableNextColumn();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.44f, 0.83f, 0.46f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.50f, 0.87f, 0.52f, 1.0f));
@@ -1108,15 +1680,15 @@ static void DrawLocationsTab() {
     }
     if (ImGui::BeginPopupModal("Добавление места", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::InputText("Название", buf4, sizeof(buf4));
-        ImGui::InputText("Тип", buf5, sizeof(buf5));
+        const char* locTypes[] = { "теплица", "оранжерея", "открытый грунт" };
+        ImGui::Combo("Тип", &varietyLocIdx, locTypes, 3);
         ImGui::InputInt("Вместимость", &intVal);
         const char* locLight[] = { "низкая", "средняя", "высокая" };
         ImGui::Combo("Освещённость", &lightIdx, locLight, 3);
-        ImGui::InputFloat("Качество (%)", &locationQualityPct);
         if (ImGui::Button("Добавить")) {
             try {
-                nursery.addLocation(buf4, buf5, intVal, locLight[lightIdx], locationQualityPct / 100.0f);
-                buf4[0] = buf5[0] = '\0';
+                nursery.addLocation(buf4, locTypes[varietyLocIdx], intVal, locLight[lightIdx]);
+                buf4[0] = '\0';
                 ImGui::CloseCurrentPopup();
             } catch (const NurseryException& e) { ShowError(e.what()); }
         }
@@ -1180,10 +1752,14 @@ static void DrawSuppliersTab() {
     }
 }
 
+static bool ordersMineOnly = false;
+
 static void DrawOrdersTab() {
     DrawError();
     if (!isAdmin) {
         if (ImGui::Button("Создать заказ")) { cartPlantIds.clear(); ImGui::OpenPopup("Создание заказа"); }
+        ImGui::SameLine();
+        ImGui::Checkbox("Только мои заказы", &ordersMineOnly);
     }
     int cols = isAdmin ? 7 : 6;
     if (ImGui::BeginTable("OrdersTable", cols, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
@@ -1197,6 +1773,7 @@ static void DrawOrdersTab() {
         if (isAdmin) ImGui::TableSetupColumn("Действие");
         ImGui::TableHeadersRow();
         for (const auto& o : nursery.getOrders()) {
+            if (!isAdmin && ordersMineOnly && o.getClientName() != currentUserName) continue;
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::Text("%d", o.getId());
             ImGui::TableNextColumn(); ImGui::Text("%s", o.getClientName().c_str());
@@ -1221,8 +1798,14 @@ static void DrawOrdersTab() {
         ImGui::EndTable();
     }
     if (ImGui::BeginPopupModal("Создание заказа", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::InputText("Имя клиента *", orderClient, sizeof(orderClient));
-        ImGui::InputText("Телефон *", orderPhone, sizeof(orderPhone));
+        if (orderClient[0] == '\0' && !currentUserName.empty()) {
+            strncpy_s(orderClient, currentUserName.c_str(), sizeof(orderClient) - 1);
+        }
+        if (orderPhone[0] == '\0' && !currentUserPhone.empty()) {
+            strncpy_s(orderPhone, currentUserPhone.c_str(), sizeof(orderPhone) - 1);
+        }
+        ImGui::InputText("Имя клиента", orderClient, sizeof(orderClient));
+        ImGui::InputText("Телефон", orderPhone, sizeof(orderPhone));
         ImGui::Separator();
         ImGui::Text("Готовые растения (клик — добавить в заказ):");
         if (ImGui::BeginTable("ReadyPlants", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 200))) {
@@ -1243,7 +1826,7 @@ static void DrawOrdersTab() {
                 ImGui::SameLine();
                 ImGui::Text("%d", p->getId());
                 ImGui::TableNextColumn(); ImGui::Text("%s", VarietyName(p->getVarietyId()).c_str());
-                ImGui::TableNextColumn(); ImGui::Text("%.2f BYN", p->getPrice());
+                ImGui::TableNextColumn(); ImGui::Text("%.2f BYN", p->effectivePrice(nursery.getCurrentDate()));
                 ImGui::TableNextColumn(); ImGui::Text(inCart ? "Да" : "—");
             }
             ImGui::EndTable();
@@ -1252,7 +1835,7 @@ static void DrawOrdersTab() {
         double cartTotal = 0.0;
         for (int pid : cartPlantIds) {
             Plant* p = nursery.findPlant(pid);
-            if (p) cartTotal += p->getPrice();
+            if (p) cartTotal += p->effectivePrice(nursery.getCurrentDate());
         }
         ImGui::Text("Выбрано: %d растений, сумма: %.2f BYN", (int)cartPlantIds.size(), cartTotal);
         bool phoneOk = isValidPhone(orderPhone);
@@ -1304,12 +1887,14 @@ static void DrawPlantDetail() {
         if (loc) {
             ImGui::Text("Тип места: %s", loc->getType().c_str());
             ImGui::Text("Освещённость места: %s", loc->getLightLevel().c_str());
-            ImGui::Text("Качество места: %.0f%%", loc->getQuality() * 100.0);
             ImGui::Text("Свет подходит: %s", var && loc->fitsLight(var->getLightRequirement()) ? "да" : "нет");
+            ImGui::Text("Тип места подходит: %s", var && var->fitsLocationType(loc->getType()) ? "да" : "нет");
         }
-        ImGui::Text("Цена: %.2f BYN", p->getPrice());
+        ImGui::Text("Цена: %.2f BYN", p->effectivePrice(nursery.getCurrentDate()));
         ImGui::Text("Возраст: %d мес", p->getAgeMonths());
-        ImGui::Text("Здоровье: "); ImGui::SameLine(); ColoredText(p->getHealth());
+        ImGui::Text("Здоровье: "); ImGui::SameLine();
+        if (p->getStatus() == "ПРОДАНО" || p->getStatus() == "СПИСАНО") ImGui::Text("—");
+        else ColoredText(p->getHealth());
         ImGui::Text("Статус: "); ImGui::SameLine(); ColoredText(p->getStatus());
         ImGui::Text("Занимаемое место: %.1f", p->requiredSpace());
         if (auto* t = dynamic_cast<Tree*>(p)) {
@@ -1330,7 +1915,7 @@ static void DrawPlantDetail() {
         ImGui::Separator();
         ImGui::TextWrapped("%s", p->careInstructions().c_str());
         ImGui::Separator();
-        if (isAdmin && p->getHealth() != "СПИСАН") {
+        if (isAdmin && p->getStatus() != "СПИСАНО") {
             if (p->getHealth() != "КАРАНТИН") {
                 if (ImGui::Button("В карантин")) {
                     try { p->quarantine(); } catch (const NurseryException& e) { ShowError(e.what()); }
@@ -1441,12 +2026,12 @@ static void DrawVarietyDetail() {
                 ImGui::TableNextColumn(); ImGui::Text("%d", p->getId());
                 ImGui::TableNextColumn(); ImGui::Text("%s", LocationName(p->getLocationId()).c_str());
                 ImGui::TableNextColumn();
-                if (p->getStatus() == "ПРОДАНО") ImGui::Text("—");
+                if (p->getStatus() == "ПРОДАНО" || p->getStatus() == "СПИСАНО") ImGui::Text("—");
                 else ColoredText(p->getHealth());
                 ImGui::TableNextColumn(); ColoredText(p->getStatus());
                 ImGui::TableNextColumn();
                 if (isAdmin) {
-                    if (p->getHealth() != "КАРАНТИН" && p->getStatus() != "ПРОДАНО" && p->getHealth() != "СПИСАН") {
+                    if (p->getHealth() != "КАРАНТИН" && p->getStatus() != "ПРОДАНО" && p->getStatus() != "СПИСАНО") {
                         if (ImGui::Button(("В карантин##" + std::to_string(p->getId())).c_str())) {
                             try { p->quarantine(); } catch (const NurseryException& e) { ShowError(e.what()); }
                         }
@@ -1456,7 +2041,7 @@ static void DrawVarietyDetail() {
                         }
                     }
                     ImGui::SameLine();
-                    if (p->getStatus() != "ПРОДАНО" && p->getHealth() != "СПИСАН") {
+                    if (p->getStatus() != "ПРОДАНО" && p->getStatus() != "СПИСАНО") {
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.961f, 0.839f, 0.839f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.941f, 0.800f, 0.800f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.922f, 0.761f, 0.761f, 1.0f));
@@ -1518,6 +2103,8 @@ if (wglSwapIntervalEXT) {
         io.Fonts->GetGlyphRangesCyrillic());
     playfairFont = io.Fonts->AddFontFromFileTTF("assets/PlayfairDisplay-SemiBold.ttf", 24.0f, nullptr,
         io.Fonts->GetGlyphRangesCyrillic());
+    playfairBold = io.Fonts->AddFontFromFileTTF("assets/PlayfairDisplay-Bold.ttf", 30.0f, nullptr,
+        io.Fonts->GetGlyphRangesCyrillic());
     playfairLarge = io.Fonts->AddFontFromFileTTF("assets/PlayfairDisplay-SemiBold.ttf", 48.0f, nullptr,
         io.Fonts->GetGlyphRangesCyrillic());
     io.FontDefault = interRegular;
@@ -1554,6 +2141,7 @@ if (wglSwapIntervalEXT) {
     style.Colors[ImGuiCol_Border] = ImVec4(0.702f, 0.820f, 0.686f, 1.0f);
     ImGui_ImplWin32_Init(hWnd);
     ImGui_ImplOpenGL3_Init("#version 130");
+    LoadUsers();
     SeedData();
 
     MSG msg;
@@ -1575,9 +2163,9 @@ if (wglSwapIntervalEXT) {
             ImGui::SetNextWindowSize(io.DisplaySize);
             ImGui::Begin("Питомник растений", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar);
             const char* adminTabs[] = { "Обзор", "Растения", "Сорта", "Партии", "Места", "Поставщики", "Заказы" };
-            const char* buyerTabs[] = { "Каталог", "Заказы" };
+            const char* buyerTabs[] = { "Каталог" };
             const char** tabs = isAdmin ? adminTabs : buyerTabs;
-            int tabCount = isAdmin ? 7 : 2;
+            int tabCount = isAdmin ? 7 : 1;
             if (currentTab >= tabCount) currentTab = 0;
             for (int i = 0; i < tabCount; ++i) {
                 if (i > 0) ImGui::SameLine();
@@ -1602,17 +2190,11 @@ if (wglSwapIntervalEXT) {
             }
             ImGui::SameLine();
             float avail = ImGui::GetContentRegionAvail().x;
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - 260.0f);
-            ImGui::Text("Роль: %s", isAdmin ? "Администратор" : "Покупатель");
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - 420.0f);
+            ImGui::Text("%s (%s)", currentUserName.empty() ? currentUserLogin.c_str() : currentUserName.c_str(),
+                        isAdmin ? "Администратор" : "Покупатель");
             ImGui::SameLine();
-            if (ImGui::Button("Выйти")) {
-                isLoggedIn = false;
-                isAdmin = false;
-                loginBuf[0] = '\0';
-                passwordBuf[0] = '\0';
-                cartPlantIds.clear();
-                currentTab = 0;
-            }
+            if (ImGui::Button("Выйти")) EndSession();
             ImGui::Separator();
             ImGui::BeginChild("PageCard", ImVec2(0, 0), false);
             if (isAdmin) {
@@ -1626,8 +2208,7 @@ if (wglSwapIntervalEXT) {
                     case 6: DrawOrdersTab(); break;
                 }
             } else {
-                if (currentTab == 0) DrawBuyerCatalog();
-                else DrawOrdersTab();
+                DrawBuyerCatalog();
             }
             ImGui::EndChild();
             ImGui::End();

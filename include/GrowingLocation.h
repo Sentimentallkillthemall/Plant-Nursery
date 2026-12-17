@@ -10,11 +10,9 @@ private:
     int capacity;
     int occupied;
     std::string lightLevel;
-    double quality;
 public:
     GrowingLocation(int id, const std::string& name, const std::string& type,
-                    int capacity, const std::string& lightLevel,
-                    double quality = 1.0);
+                    int capacity, const std::string& lightLevel);
 
     void printInfo() const;
     bool canAccept(int n) const;
@@ -31,5 +29,4 @@ public:
     int getCapacity() const { return capacity; }
     int getOccupied() const { return occupied; }
     const std::string& getLightLevel() const { return lightLevel; }
-    double getQuality() const { return quality; }
 };

@@ -5,12 +5,10 @@
 
 GrowingLocation::GrowingLocation(int id, const std::string& name,
                                  const std::string& type, int capacity,
-                                 const std::string& lightLevel, double quality)
+                                 const std::string& lightLevel)
     : id(id), name(name), type(type), capacity(capacity),
-      occupied(0), lightLevel(lightLevel), quality(quality) {
+      occupied(0), lightLevel(lightLevel) {
     if (capacity < 0) throw InvalidDataException("Вместимость не может быть отрицательной");
-    if (quality < 0.5 || quality > 1.0)
-        throw InvalidDataException("Качество места должно быть 0.5..1.0");
     if (lightLevel != "низкая" && lightLevel != "средняя" && lightLevel != "высокая")
         throw InvalidDataException("Освещённость места: низкая, средняя или высокая");
 }
@@ -19,8 +17,7 @@ void GrowingLocation::printInfo() const {
     std::cout << "Location ID: " << id << "\nName: " << name
               << "\nType: " << type << "\nCapacity: " << capacity
               << "\nOccupied: " << occupied
-              << "\nLight level: " << lightLevel
-              << "\nQuality: " << (quality * 100) << "%";
+              << "\nLight level: " << lightLevel;
 }
 
 bool GrowingLocation::canAccept(int n) const {
@@ -62,5 +59,5 @@ int GrowingLocation::freeSlots() const {
 
 void GrowingLocation::writeTo(std::ostream& os) const {
     os << id << ' ' << '"' << name << '"' << ' ' << type << ' ' << capacity << ' '
-       << occupied << ' ' << lightLevel << ' ' << quality;
+       << occupied << ' ' << lightLevel;
 }

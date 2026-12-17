@@ -77,7 +77,7 @@ bool Order::isOverdue(const std::string& currentDate) const {
 }
 
 void Order::writeTo(std::ostream& os) const {
-    os << id << ' ' << '"' << clientName << '"' << ' ' << clientPhone << ' ' << date << ' '
+    os << id << ' ' << '"' << clientName << '"' << ' ' << '"' << clientPhone << '"' << ' ' << date << ' '
        << '"' << status << '"' << ' ' << dueDate << ' ' << total << ' ' << items.size();
     for (const auto& it : items) {
         os << ' ' << it.plantId << ' ' << it.varietyId << ' ' << it.quantity << ' ' << it.priceAtOrder;

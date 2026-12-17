@@ -28,21 +28,23 @@ void Nursery::refreshAdaptation() {
         }
         if (!var) continue;
         if (batch.getStatus() == "РАСПРОДАНА") continue;
-        double minQuality = 1.0;
         bool lightMismatch = false;
+        bool typeMismatch = false;
         for (auto* p : plants) {
             if (p->getBatchId() != batch.getId()) continue;
             if (p->getStatus() != "АДАПТАЦИЯ") continue;
             for (const auto& loc : locations) {
                 if (loc.getId() == p->getLocationId()) {
-                    if (loc.getQuality() < minQuality) minQuality = loc.getQuality();
                     if (!loc.fitsLight(var->getLightRequirement())) lightMismatch = true;
+                    if (!var->fitsLocationType(loc.getType())) typeMismatch = true;
                     break;
                 }
             }
         }
-        double effectiveQuality = lightMismatch ? minQuality * 0.7 : minQuality;
-        int effectiveDays = static_cast<int>(var->getAdaptationDays() / effectiveQuality + 0.5);
+        double factor = 1.0;
+        if (lightMismatch) factor *= 0.7;
+        if (typeMismatch) factor *= 0.8;
+        int effectiveDays = static_cast<int>(var->getAdaptationDays() / factor + 0.5);
         if (batch.isReady(currentDate, effectiveDays)) {
             batch.setStatus("ГОТОВА К ПРОДАЖЕ");
             for (auto* p : plants) {
@@ -113,10 +115,9 @@ void Nursery::updateVariety(int varietyId, const std::string& name, const std::s
 }
 
 void Nursery::addLocation(const std::string& name, const std::string& type,
-                          int capacity, const std::string& lightLevel,
-                          double quality) {
+                          int capacity, const std::string& lightLevel) {
     if (capacity < 0) throw InvalidDataException("Вместимость не может быть отрицательной");
-    locations.add(GrowingLocation(nextLocationId++, name, type, capacity, lightLevel, quality));
+    locations.add(GrowingLocation(nextLocationId++, name, type, capacity, lightLevel));
 }
 
 bool Nursery::removeLocation(int locationId) {
@@ -202,17 +203,17 @@ void Nursery::registerArrival(int supplierId, int varietyId, int quantity, doubl
     for (int i = 0; i < quantity; ++i) {
         int pid = nextPlantId++;
         bool isDefective = i >= quantity - defectiveCount;
-        const char* health = isDefective ? "СПИСАН" : "ЗДОРОВО";
+        const char* status = isDefective ? "СПИСАНО" : "АДАПТАЦИЯ";
         Plant* p = nullptr;
         if (var->getPlantType() == "дерево") {
             p = new Tree(pid, varietyId, batchId, -1, pricePerPlant, 12,
-                         health, "АДАПТАЦИЯ", var->getHeightM(), var->getLightRequirement());
+                         "ЗДОРОВО", status, var->getHeightM(), var->getLightRequirement());
         } else if (var->getPlantType() == "цветок") {
             p = new Flower(pid, varietyId, batchId, -1, pricePerPlant, 6,
-                           health, "АДАПТАЦИЯ", var->getBloomPeriod(), var->getColor());
+                           "ЗДОРОВО", status, var->getBloomPeriod(), var->getColor());
         } else {
             p = new Shrub(pid, varietyId, batchId, -1, pricePerPlant, 18,
-                          health, "АДАПТАЦИЯ", var->getCrownDiameter(), var->getGrowthForm());
+                          "ЗДОРОВО", status, var->getCrownDiameter(), var->getGrowthForm());
         }
         plants.add(p);
     }
@@ -231,7 +232,7 @@ void Nursery::placeAt(int batchId, int locationId) {
     if (!loc) throw NotFoundException("Место не найдено");
     std::vector<Plant*> unplaced;
     for (auto* p : plants) {
-        if (p->getBatchId() == batchId && p->getLocationId() == -1 && p->getHealth() != "СПИСАН") {
+        if (p->getBatchId() == batchId && p->getLocationId() == -1 && p->getStatus() != "СПИСАНО") {
             unplaced.push_back(p);
         }
     }
@@ -257,7 +258,7 @@ void Nursery::autoPlace(int batchId) {
 
     std::vector<Plant*> unplaced;
     for (auto* p : plants) {
-        if (p->getBatchId() == batchId && p->getLocationId() == -1 && p->getHealth() != "СПИСАН") {
+        if (p->getBatchId() == batchId && p->getLocationId() == -1 && p->getStatus() != "СПИСАНО") {
             unplaced.push_back(p);
         }
     }
@@ -279,7 +280,6 @@ void Nursery::autoPlace(int batchId) {
               [&](const GrowingLocation* a, const GrowingLocation* b) {
                   int la = lightRank(a), lb = lightRank(b);
                   if (la != lb) return la < lb;
-                  if (a->getQuality() != b->getQuality()) return a->getQuality() < b->getQuality();
                   return a->freeSlots() > b->freeSlots();
               });
     if (candidates.empty()) throw InvalidOperationException("Нет свободного места типа " + var->getPreferredLocation()
@@ -334,7 +334,7 @@ int Nursery::createOrder(const std::string& clientName, const std::string& clien
     order.setDueDate(addDays(currentDate, 10));
     for (size_t i = 0; i < items.size(); ++i) {
         OrderItem oi = items[i];
-        oi.priceAtOrder = plantsToReserve[i]->getPrice();
+        oi.priceAtOrder = plantsToReserve[i]->effectivePrice(currentDate);
         order.addItem(oi);
         plantsToReserve[i]->setStatus("ЗАРЕЗЕРВИРОВАН");
     }
@@ -356,7 +356,7 @@ int Nursery::createOrderByVariety(const std::string& clientName, const std::stri
         if (found >= quantity) break;
         if (p->getVarietyId() != varietyId) continue;
         if (!p->isSellable(currentDate)) continue;
-        items.push_back({p->getId(), varietyId, 1, p->getPrice()});
+        items.push_back({p->getId(), varietyId, 1, p->effectivePrice(currentDate)});
         ++found;
     }
     if (found < quantity)
@@ -372,7 +372,7 @@ std::vector<Nursery::VarietyStock> Nursery::stockByVariety() const {
         for (auto* p : plants) {
             if (p->getVarietyId() != v.getId()) continue;
             if (p->getStatus() == "ПРОДАНО") { ++s.sold; continue; }
-            if (p->getHealth() == "СПИСАН") continue;
+            if (p->getStatus() == "СПИСАНО") continue;
             ++s.total;
             if (p->getStatus() == "ГОТОВ К ПРОДАЖЕ") ++s.ready;
             if (p->getStatus() == "АДАПТАЦИЯ") ++s.adapting;
@@ -413,7 +413,7 @@ bool Nursery::advanceOrder(int orderId) {
                 for (auto* p : plants) {
                     if (p->getBatchId() != batch.getId()) continue;
                     hasAny = true;
-                    if (p->getStatus() != "ПРОДАНО" && p->getHealth() != "СПИСАН") {
+                    if (p->getStatus() != "ПРОДАНО" && p->getStatus() != "СПИСАНО") {
                         allGone = false;
                         break;
                     }
@@ -447,8 +447,8 @@ bool Nursery::writeOff(int plantId) {
     Plant* p = findPlant(plantId);
     if (!p) return false;
     if (p->getStatus() == "ПРОДАНО") return false;
-    if (p->getHealth() == "СПИСАН") return false;
-    p->setHealth("СПИСАН");
+    if (p->getStatus() == "СПИСАНО") return false;
+    p->setStatus("СПИСАНО");
     for (auto& batch : batches) {
         if (batch.getId() == p->getBatchId()) {
             batch.addDefective(1);
@@ -487,7 +487,7 @@ void Nursery::alerts() const {
         if (p->needsAttention(currentDate)) {
             std::cout << "Растение " << p->getId() << " (" << p->getType() << ") требует внимания\n";
         }
-        if (p->getLocationId() == -1 && p->getStatus() != "ПРОДАНО" && p->getHealth() != "СПИСАН") {
+        if (p->getLocationId() == -1 && p->getStatus() != "ПРОДАНО" && p->getStatus() != "СПИСАНО") {
             std::cout << "Растение " << p->getId() << " не размещено\n";
         }
     }
@@ -515,7 +515,7 @@ void Nursery::stockReport() const {
         int total = 0, ready = 0, adapting = 0;
         for (auto* p : plants) {
             if (p->getVarietyId() != v.getId()) continue;
-            if (p->getStatus() == "ПРОДАНО" || p->getHealth() == "СПИСАН") continue;
+            if (p->getStatus() == "ПРОДАНО" || p->getStatus() == "СПИСАНО") continue;
             ++total;
             if (p->getStatus() == "ГОТОВ К ПРОДАЖЕ") ++ready;
             if (p->getStatus() == "АДАПТАЦИЯ") ++adapting;
@@ -541,6 +541,74 @@ std::vector<Plant*> Nursery::filterPlants(const std::string& type, int varietyId
         if (locationId != -1 && p->getLocationId() != locationId) continue;
         if (!status.empty() && p->getStatus() != status) continue;
         result.push_back(p);
+    }
+    return result;
+}
+
+std::vector<Plant*> Nursery::sortedPlants(PlantSort sort) const {
+    std::vector<Plant*> result;
+    result.reserve(plants.getSize());
+    for (auto* p : plants) result.push_back(p);
+
+    auto byId = [](const Plant* a, const Plant* b) { return a->getId() < b->getId(); };
+    switch (sort) {
+        case PlantSort::ById:
+            std::sort(result.begin(), result.end(), byId);
+            break;
+        case PlantSort::ByPriceAsc:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getPrice() != b->getPrice()) return a->getPrice() < b->getPrice();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByPriceDesc:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getPrice() != b->getPrice()) return a->getPrice() > b->getPrice();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByAgeAsc:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getAgeMonths() != b->getAgeMonths()) return a->getAgeMonths() < b->getAgeMonths();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByAgeDesc:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getAgeMonths() != b->getAgeMonths()) return a->getAgeMonths() > b->getAgeMonths();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByVariety:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getVarietyId() != b->getVarietyId()) return a->getVarietyId() < b->getVarietyId();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByStatus:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getStatus() != b->getStatus()) return a->getStatus() < b->getStatus();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByHealth:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getHealth() != b->getHealth()) return a->getHealth() < b->getHealth();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByLocation:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getLocationId() != b->getLocationId()) return a->getLocationId() < b->getLocationId();
+                return a->getId() < b->getId();
+            });
+            break;
+        case PlantSort::ByBatch:
+            std::sort(result.begin(), result.end(), [](const Plant* a, const Plant* b) {
+                if (a->getBatchId() != b->getBatchId()) return a->getBatchId() < b->getBatchId();
+                return a->getId() < b->getId();
+            });
+            break;
     }
     return result;
 }
@@ -577,8 +645,8 @@ void Nursery::addVarietyRaw(int id, const std::string& name, const std::string& 
 }
 
 void Nursery::addLocationRaw(int id, const std::string& name, const std::string& type,
-                             int capacity, int occupied, const std::string& lightLevel, double quality) {
-    GrowingLocation loc(id, name, type, capacity, lightLevel, quality);
+                             int capacity, int occupied, const std::string& lightLevel) {
+    GrowingLocation loc(id, name, type, capacity, lightLevel);
     loc.setOccupied(occupied);
     locations.add(loc);
     if (id >= nextLocationId) nextLocationId = id + 1;

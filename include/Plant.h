@@ -22,6 +22,7 @@ public:
     virtual bool isSellable(const std::string& currentDate) const;
     virtual double requiredSpace() const;
     virtual bool needsAttention(const std::string& currentDate) const;
+    virtual double effectivePrice(const std::string& currentDate) const;
 
 
     bool quarantine();
