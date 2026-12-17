@@ -1,0 +1,27 @@
+# Build artifacts
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+*.ilk
+
+# IDE / tooling
+.vscode/*
+!.vscode/settings.json
+imgui.ini
+
+# Runtime data
+state.txt
+report.txt
+log.log
+invoices/
+
+# Backups and temp files
+*.bak
+*.tmp
+_inspect*.py
+_inspect_out.txt
+
+# Third-party library (not tracked)
+imgui/
