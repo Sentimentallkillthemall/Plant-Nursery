@@ -1,0 +1,9 @@
+{
+    "search.exclude": {
+        "**/imgui/**": true,
+        "**/*.exe": true
+    },
+    "files.watcherExclude": {
+        "**/imgui/**": true
+    }
+}
